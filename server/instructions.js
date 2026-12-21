@@ -41,6 +41,10 @@ You have several data lenses:
 
 Use these together to understand what work is in flight, who's working on it, whether it's on track, where capacity is going, how teams are performing, and how AI and developer experience are affecting outcomes. Prefer one well-filtered call over many.
 
+SPRINT DATA
+
+team_metrics returns an empty \`sprints\` array in each period unless unit=sprint with series=true and a single team_id. team_sprint_summary also covers a team's sprints.
+
 DELIVERABLE STATUS GLOSSARY
 
 Core dimensions:

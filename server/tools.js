@@ -1,7 +1,45 @@
 import { api_generic } from './api.js';
 
 
-class ApiTool {
+// team_metrics fills each period's `sprints` array only for unit=sprint with series=true and
+// exactly one team_id. Responses are either a bare list of periods or an object wrapping one
+// under `data`.
+const SPRINTS_DESCRIPTION = "The `sprints` array in each period is empty unless unit=sprint with series=true and a single team_id.";
+const EMPTY_SPRINTS_NOTE = "At least one period has an empty `sprints` array. The `sprints` array is empty unless unit=sprint with series=true and a single team_id. team_sprint_summary lists a team's sprints.";
+
+function hasEmptySprintsPeriod(result) {
+    const periods = Array.isArray(result) ? result : result?.data;
+    if (!Array.isArray(periods)) return false;
+    return periods.some(p => p && Array.isArray(p.sprints) && p.sprints.length === 0);
+}
+
+function teamIdCount(params) {
+    return [].concat(params?.team_id ?? []).length;
+}
+
+// api_generic stringifies every param, so boolean true and the string 'true' both reach the
+// API as series=true. Treat exactly those two values as set.
+function seriesIsSet(params) {
+    return params?.series === true || params?.series === 'true';
+}
+
+function emptySprintsNoteApplies(params, result) {
+    return params?.unit !== 'sprint' && hasEmptySprintsPeriod(result);
+}
+
+function unmetSprintConditionsApply(params, result) {
+    const conditionsMet = seriesIsSet(params) && teamIdCount(params) === 1;
+    return params?.unit === 'sprint' && !conditionsMet && hasEmptySprintsPeriod(result);
+}
+
+function unmetSprintConditionsNote(params) {
+    const unmet = [];
+    if (!seriesIsSet(params)) unmet.push('series is not true');
+    if (teamIdCount(params) !== 1) unmet.push(`team_id has ${teamIdCount(params)} values rather than exactly one`);
+    return `unit=sprint was requested and at least one period has an empty \`sprints\` array. The \`sprints\` array is populated only with series=true and a single team_id; here ${unmet.join(' and ')}.`;
+}
+
+export class ApiTool {
     /**
      * Represents a single MCP tool backed by a Jellyfish API endpoint.
      *
@@ -11,12 +49,17 @@ class ApiTool {
      * For tools with dynamic endpoints (e.g. path params), override `call`:
      *   new ApiTool({ name, description, inputSchema, call(params) { ... } })
     */
-    constructor({ name, description, inputSchema, endpoint, call, responseNote }) {
+    constructor({ name, description, inputSchema, endpoint, call, responseNote, conditionalNotes }) {
         this.name = name;
         this.description = description;
         this.inputSchema = inputSchema;
         this._endpoint = endpoint;
         this.responseNote = responseNote;
+        // Optional [{ field, text, when(params, result) }]: extra notes attached to successful
+        // responses under `field` when `when` returns true. `text` is a string or a
+        // function (params, result) => string. A throwing `when` or `text` means no note for
+        // that entry; the rest of the response is unaffected.
+        this.conditionalNotes = conditionalNotes || [];
         if (call) this.call = call;
     }
 
@@ -55,8 +98,25 @@ class ApiTool {
             return { error: 'Invalid parameters', message: errors.join('\n') };
         }
         const result = await api_generic(this._endpoint, params, this.name);
-        if (this.responseNote && !result?.error) {
-            return { ...result, scoping_note: this.responseNote };
+        if (result?.error) {
+            return result;
+        }
+        const notes = {};
+        if (this.responseNote) {
+            notes.scoping_note = this.responseNote;
+        }
+        for (const note of this.conditionalNotes) {
+            try {
+                if (note.when(params, result)) {
+                    notes[note.field] = typeof note.text === 'function' ? note.text(params, result) : note.text;
+                }
+            } catch {
+                // A faulty predicate or text builder must never fail the tool call.
+            }
+        }
+        if (Object.keys(notes).length) {
+            // A bare list cannot carry extra keys; wrap it so the notes sit beside the data.
+            return Array.isArray(result) ? { data: result, ...notes } : { ...result, ...notes };
         }
         return result;
     }
@@ -555,7 +615,7 @@ const apiTools = [
 
     new ApiTool({
         name: "team_metrics",
-        description: "Returns metrics data for the specified team during the specified timeframe. Note: pull-request-derived figures (e.g. merged PR counts) are scoped to PRs linked to a Jira ticket that resolves to the team — PRs merged without a resolving ticket link are not included.",
+        description: "Returns metrics data for the specified team during the specified timeframe. Note: pull-request-derived figures (e.g. merged PR counts) are scoped to PRs linked to a Jira ticket that resolves to the team — PRs merged without a resolving ticket link are not included. " + SPRINTS_DESCRIPTION,
         inputSchema: {
             type: "object",
             properties: {
@@ -568,12 +628,16 @@ const apiTools = [
             required: ["team_id"]
         },
         endpoint: "/endpoints/export/v0/metrics/team_metrics",
-        responseNote: "Pull-request-derived figures in this response (e.g. merged PR counts) only include PRs linked to a Jira ticket that resolves to this team."
+        responseNote: "Pull-request-derived figures in this response (e.g. merged PR counts) only include PRs linked to a Jira ticket that resolves to this team.",
+        conditionalNotes: [
+            { field: "sprints_note", text: EMPTY_SPRINTS_NOTE, when: emptySprintsNoteApplies },
+            { field: "sprints_note", text: unmetSprintConditionsNote, when: unmetSprintConditionsApply }
+        ]
     }),
 
     new ApiTool({
         name: "team_sprint_summary",
-        description: "Returns issue count and, if available, story point data for a team's sprints in the specified timeframe.",
+        description: "Returns issue count and, if available, story point data for a team's sprints in the specified timeframe. team_metrics with unit=sprint, series=true and a single team_id also lists sprints per period.",
         inputSchema: {
             type: "object",
             properties: {

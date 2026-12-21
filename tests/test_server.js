@@ -11,6 +11,7 @@
 
 import { describe, it, mock, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert';
+import fs from 'node:fs';
 import { sample_prompts } from './sample_prompts.js';
 
 // ============================================================================
@@ -469,5 +470,195 @@ describe('Outbound MCP Meta Header', async () => {
 
     assert.strictEqual(meta['mcp.server.name'], 'jellyfish-mcp');
     assert.strictEqual(typeof meta['mcp.server.generation'], 'number');
+  });
+});
+
+describe('team_metrics empty sprints note', async () => {
+  let originalEnv;
+  let originalFetch;
+
+  beforeEach(() => {
+    originalEnv = process.env.JELLYFISH_API_TOKEN;
+    originalFetch = global.fetch;
+    process.env.JELLYFISH_API_TOKEN = 'test_token';
+  });
+
+  afterEach(() => {
+    process.env.JELLYFISH_API_TOKEN = originalEnv;
+    global.fetch = originalFetch;
+  });
+
+  const mockResponse = (body) => {
+    global.fetch = mock.fn(async () => ({ ok: true, json: async () => body }));
+  };
+  const lookup = async () => {
+    const { ApiToolRegistry } = await import('../server/tools.js');
+    return ApiToolRegistry.lookup('team_metrics');
+  };
+  const emptyPeriods = { data: [{ team_id: 1, sprints: [], metrics: [] }] };
+
+  it('documents the sprints behaviour in descriptions and pointers', async () => {
+    const { ApiToolRegistry } = await import('../server/tools.js');
+    const sentence = 'The `sprints` array in each period is empty unless unit=sprint with series=true and a single team_id.';
+    const tool = await lookup();
+    assert.ok(tool.description.includes(sentence));
+    assert.ok(tool.description.includes('Jira ticket'), 'existing scoping text retained');
+    const summary = ApiToolRegistry.lookup('team_sprint_summary');
+    assert.ok(summary.description.includes('unit=sprint'));
+    const { SERVER_INSTRUCTIONS } = await import('../server/instructions.js');
+    assert.ok(SERVER_INSTRUCTIONS.includes('unit=sprint with series=true and a single team_id'));
+    const manifest = JSON.parse(fs.readFileSync(new URL('../manifest.json', import.meta.url), 'utf8'));
+    const entry = manifest.tools.find(t => t.name === 'team_metrics');
+    assert.ok(entry.description.includes(sentence), 'manifest carries the same sprints sentence');
+    const summaryEntry = manifest.tools.find(t => t.name === 'team_sprint_summary');
+    assert.strictEqual(summaryEntry.description, summary.description, 'manifest and tools.js agree');
+  });
+
+  it('adds sprints_note for unit=month with empty sprints (wrapped data)', async () => {
+    mockResponse(emptyPeriods);
+    const result = await (await lookup()).call({ team_id: [1], unit: 'month' });
+    assert.ok(result.sprints_note.startsWith('At least one period has an empty `sprints` array'));
+    assert.ok(result.scoping_note.includes('Jira ticket'), 'scoping_note still present');
+    assert.deepStrictEqual(result.data, emptyPeriods.data);
+  });
+
+  for (const unit of ['quarter', 'week']) {
+    it(`adds sprints_note for unit=${unit} (wrapped data)`, async () => {
+      mockResponse(emptyPeriods);
+      const result = await (await lookup()).call({ team_id: [1], unit });
+      assert.ok(result.sprints_note);
+      assert.deepStrictEqual(result.data, emptyPeriods.data);
+    });
+  }
+
+  it('adds sprints_note for unit=month with series=true', async () => {
+    mockResponse(emptyPeriods);
+    const result = await (await lookup()).call({ team_id: [1], unit: 'month', series: true });
+    assert.ok(result.sprints_note);
+  });
+
+  it('adds sprints_note when unit is omitted (defaults to month)', async () => {
+    mockResponse(emptyPeriods);
+    const result = await (await lookup()).call({ team_id: [1] });
+    assert.ok(result.sprints_note);
+  });
+
+  it('wraps a bare list response so the notes do not turn it into an object keyed by index', async () => {
+    const body = [{ team_id: 1, sprints: [] }];
+    mockResponse(body);
+    const result = await (await lookup()).call({ team_id: [1], unit: 'week' });
+    assert.ok(result.sprints_note);
+    assert.ok(!Array.isArray(result));
+    assert.deepStrictEqual(result.data, body);
+    assert.ok(!('0' in result));
+  });
+
+  it('returns a bare list untouched when there are no notes to attach', async () => {
+    const { ApiTool } = await import('../server/tools.js');
+    const body = [{ a: 1 }];
+    mockResponse(body);
+    const tool = new ApiTool({
+      name: 'plain', description: 'd', inputSchema: { type: 'object', properties: {}, required: [] }, endpoint: '/x'
+    });
+    assert.deepStrictEqual(await tool.call({}), body);
+  });
+
+  it('does not add sprints_note for unit=sprint with series=true and one team_id', async () => {
+    mockResponse(emptyPeriods);
+    const result = await (await lookup()).call({ team_id: [1], unit: 'sprint', series: true });
+    assert.ok(!('sprints_note' in result));
+    assert.ok(result.scoping_note, 'scoping_note unaffected');
+  });
+
+  it('adds a sprint-specific note for unit=sprint without series=true', async () => {
+    mockResponse(emptyPeriods);
+    for (const params of [{ team_id: [1], unit: 'sprint' }, { team_id: [1], unit: 'sprint', series: false }]) {
+      const result = await (await lookup()).call(params);
+      assert.ok(result.sprints_note.startsWith('unit=sprint was requested'));
+      assert.ok(result.sprints_note.includes('series is not true'));
+      assert.ok(!result.sprints_note.includes('team_id has'));
+    }
+  });
+
+  it('treats string series "true" as set, and other strings as not set', async () => {
+    mockResponse(emptyPeriods);
+    const ok = await (await lookup()).call({ team_id: [1], unit: 'sprint', series: 'true' });
+    assert.ok(!('sprints_note' in ok));
+    for (const series of ['false', 'TRUE', '1']) {
+      const result = await (await lookup()).call({ team_id: [1], unit: 'sprint', series });
+      assert.ok(result.sprints_note.includes('series is not true'), `series=${series}`);
+    }
+  });
+
+  it('counts a scalar team_id as one team for unit=sprint', async () => {
+    mockResponse(emptyPeriods);
+    const ok = await (await lookup()).call({ team_id: 1, unit: 'sprint', series: true });
+    assert.ok(!('sprints_note' in ok));
+    const bad = await (await lookup()).call({ team_id: 1, unit: 'sprint' });
+    assert.ok(bad.sprints_note.includes('series is not true'));
+    assert.ok(!bad.sprints_note.includes('team_id has'));
+  });
+
+  it('adds a sprint-specific note for unit=sprint with two team_ids', async () => {
+    mockResponse(emptyPeriods);
+    const result = await (await lookup()).call({ team_id: [1, 2], unit: 'sprint', series: true });
+    assert.ok(result.sprints_note.startsWith('unit=sprint was requested'));
+    assert.ok(result.sprints_note.includes('team_id has 2 values'));
+    assert.ok(!result.sprints_note.includes('series is not true'));
+  });
+
+  it('names both unmet conditions when series and team_id both fail', async () => {
+    mockResponse(emptyPeriods);
+    const result = await (await lookup()).call({ team_id: [1, 2], unit: 'sprint' });
+    assert.ok(result.sprints_note.includes('series is not true and team_id has 2 values'));
+  });
+
+  it('does not add sprints_note when sprints are populated', async () => {
+    mockResponse({ data: [{ team_id: 1, sprints: [{ sprint_id: 5, sprint_name: 'S5' }] }] });
+    const result = await (await lookup()).call({ team_id: [1], unit: 'month' });
+    assert.ok(!('sprints_note' in result));
+  });
+
+  it('does not add notes to API error responses', async () => {
+    global.fetch = mock.fn(async () => ({ ok: false, status: 500, text: async () => 'x' }));
+    const result = await (await lookup()).call({ team_id: [1], unit: 'month' });
+    assert.strictEqual(result.error, 'HTTP 500');
+    assert.ok(!('sprints_note' in result));
+    assert.ok(!('scoping_note' in result));
+  });
+
+  it('treats a throwing note text function as no note for that entry', async () => {
+    const { ApiTool } = await import('../server/tools.js');
+    mockResponse({ data: [{ id: 1 }] });
+    const tool = new ApiTool({
+      name: 'throws_text', description: 'd', inputSchema: { type: 'object', properties: {}, required: [] }, endpoint: '/x',
+      responseNote: 'kept',
+      conditionalNotes: [
+        { field: 'boom_note', text() { throw new Error('boom'); }, when: () => true },
+        { field: 'ok_note', text: () => 'present', when: () => true }
+      ]
+    });
+    const result = await tool.call({});
+    assert.ok(!('boom_note' in result));
+    assert.strictEqual(result.ok_note, 'present');
+    assert.strictEqual(result.scoping_note, 'kept');
+    assert.deepStrictEqual(result.data, [{ id: 1 }]);
+  });
+
+  it('treats a throwing note predicate as false', async () => {
+    const { ApiTool } = await import('../server/tools.js');
+    mockResponse({ data: [] });
+    const tool = new ApiTool({
+      name: 'throws', description: 'd', inputSchema: { type: 'object', properties: {}, required: [] }, endpoint: '/x',
+      responseNote: 'kept',
+      conditionalNotes: [
+        { field: 'boom_note', text: 'never', when() { throw new Error('boom'); } },
+        { field: 'ok_note', text: 'present', when: () => true }
+      ]
+    });
+    const result = await tool.call({});
+    assert.ok(!('boom_note' in result));
+    assert.strictEqual(result.ok_note, 'present');
+    assert.strictEqual(result.scoping_note, 'kept');
   });
 });
