@@ -17,18 +17,24 @@ function teamIdCount(params) {
     return [].concat(params?.team_id ?? []).length;
 }
 
+// api_generic stringifies every param, so boolean true and the string 'true' both reach the
+// API as series=true. Treat exactly those two values as set.
+function seriesIsSet(params) {
+    return params?.series === true || params?.series === 'true';
+}
+
 function emptySprintsNoteApplies(params, result) {
     return params?.unit !== 'sprint' && hasEmptySprintsPeriod(result);
 }
 
 function unmetSprintConditionsApply(params, result) {
-    const conditionsMet = params?.series === true && teamIdCount(params) === 1;
+    const conditionsMet = seriesIsSet(params) && teamIdCount(params) === 1;
     return params?.unit === 'sprint' && !conditionsMet && hasEmptySprintsPeriod(result);
 }
 
 function unmetSprintConditionsNote(params) {
     const unmet = [];
-    if (params?.series !== true) unmet.push('series is not true');
+    if (!seriesIsSet(params)) unmet.push('series is not true');
     if (teamIdCount(params) !== 1) unmet.push(`team_id has ${teamIdCount(params)} values rather than exactly one`);
     return `unit=sprint was requested and at least one period has an empty \`sprints\` array. The \`sprints\` array is populated only with series=true and a single team_id; here ${unmet.join(' and ')}.`;
 }
@@ -51,7 +57,8 @@ export class ApiTool {
         this.responseNote = responseNote;
         // Optional [{ field, text, when(params, result) }]: extra notes attached to successful
         // responses under `field` when `when` returns true. `text` is a string or a
-        // function (params, result) => string. A throwing `when` counts as false.
+        // function (params, result) => string. A throwing `when` or `text` means no note for
+        // that entry; the rest of the response is unaffected.
         this.conditionalNotes = conditionalNotes || [];
         if (call) this.call = call;
     }
@@ -99,14 +106,12 @@ export class ApiTool {
             notes.scoping_note = this.responseNote;
         }
         for (const note of this.conditionalNotes) {
-            let applies = false;
             try {
-                applies = Boolean(note.when(params, result));
+                if (note.when(params, result)) {
+                    notes[note.field] = typeof note.text === 'function' ? note.text(params, result) : note.text;
+                }
             } catch {
-                // A faulty predicate must never fail the tool call.
-            }
-            if (applies) {
-                notes[note.field] = typeof note.text === 'function' ? note.text(params, result) : note.text;
+                // A faulty predicate or text builder must never fail the tool call.
             }
         }
         if (Object.keys(notes).length) {

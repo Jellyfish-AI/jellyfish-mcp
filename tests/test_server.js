@@ -580,6 +580,25 @@ describe('team_metrics empty sprints note', async () => {
     }
   });
 
+  it('treats string series "true" as set, and other strings as not set', async () => {
+    mockResponse(emptyPeriods);
+    const ok = await (await lookup()).call({ team_id: [1], unit: 'sprint', series: 'true' });
+    assert.ok(!('sprints_note' in ok));
+    for (const series of ['false', 'TRUE', '1']) {
+      const result = await (await lookup()).call({ team_id: [1], unit: 'sprint', series });
+      assert.ok(result.sprints_note.includes('series is not true'), `series=${series}`);
+    }
+  });
+
+  it('counts a scalar team_id as one team for unit=sprint', async () => {
+    mockResponse(emptyPeriods);
+    const ok = await (await lookup()).call({ team_id: 1, unit: 'sprint', series: true });
+    assert.ok(!('sprints_note' in ok));
+    const bad = await (await lookup()).call({ team_id: 1, unit: 'sprint' });
+    assert.ok(bad.sprints_note.includes('series is not true'));
+    assert.ok(!bad.sprints_note.includes('team_id has'));
+  });
+
   it('adds a sprint-specific note for unit=sprint with two team_ids', async () => {
     mockResponse(emptyPeriods);
     const result = await (await lookup()).call({ team_id: [1, 2], unit: 'sprint', series: true });
@@ -606,6 +625,24 @@ describe('team_metrics empty sprints note', async () => {
     assert.strictEqual(result.error, 'HTTP 500');
     assert.ok(!('sprints_note' in result));
     assert.ok(!('scoping_note' in result));
+  });
+
+  it('treats a throwing note text function as no note for that entry', async () => {
+    const { ApiTool } = await import('../server/tools.js');
+    mockResponse({ data: [{ id: 1 }] });
+    const tool = new ApiTool({
+      name: 'throws_text', description: 'd', inputSchema: { type: 'object', properties: {}, required: [] }, endpoint: '/x',
+      responseNote: 'kept',
+      conditionalNotes: [
+        { field: 'boom_note', text() { throw new Error('boom'); }, when: () => true },
+        { field: 'ok_note', text: () => 'present', when: () => true }
+      ]
+    });
+    const result = await tool.call({});
+    assert.ok(!('boom_note' in result));
+    assert.strictEqual(result.ok_note, 'present');
+    assert.strictEqual(result.scoping_note, 'kept');
+    assert.deepStrictEqual(result.data, [{ id: 1 }]);
   });
 
   it('treats a throwing note predicate as false', async () => {
