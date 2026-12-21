@@ -58,6 +58,8 @@ Casual phrases users say, and what they may mean:
 
 "Late" / "delivered late": completed deliverables that shipped after their target. activity_status=[completed] AND target_date_status=[missed_target]. Past tense — distinct from "at risk" or "past target".
 
+For per-sprint detail (sprint names and IDs), call team_metrics with unit=sprint, series=true and a single team_id, or use team_sprint_summary; team_metrics returns empty \`sprints\` arrays for other units.
+
 When in doubt, prefer the union of conditions that match the user's casual meaning.
 Ask for clarification when the difference between dimensions would change the answer materially.
 `;

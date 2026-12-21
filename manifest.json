@@ -137,7 +137,7 @@
     },
     {
       "name": "team_metrics",
-      "description": "Returns metrics data for the specified team during the specified timeframe."
+      "description": "Returns metrics data for the specified team during the specified timeframe. The `sprints` array in each period is only populated when unit=sprint (requires series=true and exactly one team_id); for week, month and quarter it is always empty, and sprint metrics in those units are computed independently of it."
     },
     {
       "name": "team_sprint_summary",

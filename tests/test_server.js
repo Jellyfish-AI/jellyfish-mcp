@@ -11,6 +11,7 @@
 
 import { describe, it, mock, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert';
+import fs from 'node:fs';
 import { sample_prompts } from './sample_prompts.js';
 
 // ============================================================================
@@ -469,5 +470,83 @@ describe('Outbound MCP Meta Header', async () => {
 
     assert.strictEqual(meta['mcp.server.name'], 'jellyfish-mcp');
     assert.strictEqual(typeof meta['mcp.server.generation'], 'number');
+  });
+});
+
+describe('team_metrics empty sprints note', async () => {
+  let originalEnv;
+  let originalFetch;
+
+  beforeEach(() => {
+    originalEnv = process.env.JELLYFISH_API_TOKEN;
+    originalFetch = global.fetch;
+    process.env.JELLYFISH_API_TOKEN = 'test_token';
+  });
+
+  afterEach(() => {
+    process.env.JELLYFISH_API_TOKEN = originalEnv;
+    global.fetch = originalFetch;
+  });
+
+  const mockResponse = (body) => {
+    global.fetch = mock.fn(async () => ({ ok: true, json: async () => body }));
+  };
+  const lookup = async () => {
+    const { ApiToolRegistry } = await import('../server/tools.js');
+    return ApiToolRegistry.lookup('team_metrics');
+  };
+  const emptyPeriods = { data: [{ team_id: 1, sprints: [], metrics: [] }] };
+
+  it('documents the sprints behaviour in descriptions and pointers', async () => {
+    const tool = await lookup();
+    assert.ok(tool.description.includes('only populated when unit=sprint'));
+    assert.ok(tool.description.includes('Jira ticket'), 'existing scoping text retained');
+    const { ApiToolRegistry } = await import('../server/tools.js');
+    const summary = ApiToolRegistry.lookup('team_sprint_summary');
+    assert.ok(summary.description.includes('unit=sprint'));
+    const { SERVER_INSTRUCTIONS } = await import('../server/instructions.js');
+    assert.ok(SERVER_INSTRUCTIONS.includes('unit=sprint, series=true and a single team_id'));
+    const manifest = JSON.parse(fs.readFileSync(new URL('../manifest.json', import.meta.url), 'utf8'));
+    const entry = manifest.tools.find(t => t.name === 'team_metrics');
+    assert.ok(entry.description.includes('only populated when unit=sprint'));
+  });
+
+  it('adds sprints_note for unit=month with empty sprints (wrapped data)', async () => {
+    mockResponse(emptyPeriods);
+    const result = await (await lookup()).call({ team_id: [1], unit: 'month' });
+    assert.ok(result.sprints_note.includes('unit=sprint'));
+    assert.ok(result.scoping_note.includes('Jira ticket'), 'scoping_note still present');
+    assert.deepStrictEqual(result.data, emptyPeriods.data);
+  });
+
+  it('adds sprints_note when unit is omitted (defaults to month)', async () => {
+    mockResponse(emptyPeriods);
+    const result = await (await lookup()).call({ team_id: [1] });
+    assert.ok(result.sprints_note);
+  });
+
+  it('adds sprints_note when the response is a bare list', async () => {
+    mockResponse([{ team_id: 1, sprints: [] }]);
+    const result = await (await lookup()).call({ team_id: [1], unit: 'week' });
+    assert.ok(result.sprints_note);
+  });
+
+  it('does not add sprints_note for unit=sprint', async () => {
+    mockResponse(emptyPeriods);
+    const result = await (await lookup()).call({ team_id: [1], unit: 'sprint', series: true });
+    assert.ok(!('sprints_note' in result));
+    assert.ok(result.scoping_note, 'scoping_note unaffected');
+  });
+
+  it('does not add sprints_note when sprints are populated', async () => {
+    mockResponse({ data: [{ team_id: 1, sprints: [{ sprint_id: 5, sprint_name: 'S5' }] }] });
+    const result = await (await lookup()).call({ team_id: [1], unit: 'month' });
+    assert.ok(!('sprints_note' in result));
+  });
+
+  it('does not add sprints_note to error responses', async () => {
+    const result = await (await lookup()).call({ unit: 'invalid' });
+    assert.ok(result.error);
+    assert.ok(!('sprints_note' in result));
   });
 });

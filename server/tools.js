@@ -1,6 +1,17 @@
 import { api_generic } from './api.js';
 
 
+// team_metrics only fills each period's `sprints` array when unit=sprint. Accepts the
+// response as a bare list of periods or an object wrapping one under `data`.
+const EMPTY_SPRINTS_NOTE = "The `sprints` array is empty in each period because it is only populated when unit=sprint (series=true, exactly one team_id). Sprint metrics in this response are still computed from sprint data. For sprint names and IDs, call team_metrics with unit=sprint, series=true and a single team_id, or use team_sprint_summary.";
+
+function hasEmptySprintsPeriod(params, result) {
+    if ((params?.unit ?? 'month') === 'sprint') return false;
+    const periods = Array.isArray(result) ? result : result?.data;
+    if (!Array.isArray(periods)) return false;
+    return periods.some(p => p && Array.isArray(p.sprints) && p.sprints.length === 0);
+}
+
 class ApiTool {
     /**
      * Represents a single MCP tool backed by a Jellyfish API endpoint.
@@ -11,12 +22,15 @@ class ApiTool {
      * For tools with dynamic endpoints (e.g. path params), override `call`:
      *   new ApiTool({ name, description, inputSchema, call(params) { ... } })
     */
-    constructor({ name, description, inputSchema, endpoint, call, responseNote }) {
+    constructor({ name, description, inputSchema, endpoint, call, responseNote, conditionalNotes }) {
         this.name = name;
         this.description = description;
         this.inputSchema = inputSchema;
         this._endpoint = endpoint;
         this.responseNote = responseNote;
+        // Optional [{ field, text, when(params, result) }]: extra notes attached to successful
+        // responses under `field` when `when` returns true.
+        this.conditionalNotes = conditionalNotes || [];
         if (call) this.call = call;
     }
 
@@ -55,8 +69,20 @@ class ApiTool {
             return { error: 'Invalid parameters', message: errors.join('\n') };
         }
         const result = await api_generic(this._endpoint, params, this.name);
-        if (this.responseNote && !result?.error) {
-            return { ...result, scoping_note: this.responseNote };
+        if (result?.error) {
+            return result;
+        }
+        const notes = {};
+        if (this.responseNote) {
+            notes.scoping_note = this.responseNote;
+        }
+        for (const note of this.conditionalNotes) {
+            if (note.when(params, result)) {
+                notes[note.field] = note.text;
+            }
+        }
+        if (Object.keys(notes).length) {
+            return { ...result, ...notes };
         }
         return result;
     }
@@ -555,7 +581,7 @@ const apiTools = [
 
     new ApiTool({
         name: "team_metrics",
-        description: "Returns metrics data for the specified team during the specified timeframe. Note: pull-request-derived figures (e.g. merged PR counts) are scoped to PRs linked to a Jira ticket that resolves to the team — PRs merged without a resolving ticket link are not included.",
+        description: "Returns metrics data for the specified team during the specified timeframe. Note: pull-request-derived figures (e.g. merged PR counts) are scoped to PRs linked to a Jira ticket that resolves to the team — PRs merged without a resolving ticket link are not included. The `sprints` array in each period is only populated when unit=sprint (requires series=true and exactly one team_id); for week, month and quarter it is always empty, and sprint metrics in those units are computed independently of it.",
         inputSchema: {
             type: "object",
             properties: {
@@ -568,12 +594,13 @@ const apiTools = [
             required: ["team_id"]
         },
         endpoint: "/endpoints/export/v0/metrics/team_metrics",
-        responseNote: "Pull-request-derived figures in this response (e.g. merged PR counts) only include PRs linked to a Jira ticket that resolves to this team."
+        responseNote: "Pull-request-derived figures in this response (e.g. merged PR counts) only include PRs linked to a Jira ticket that resolves to this team.",
+        conditionalNotes: [{ field: "sprints_note", text: EMPTY_SPRINTS_NOTE, when: hasEmptySprintsPeriod }]
     }),
 
     new ApiTool({
         name: "team_sprint_summary",
-        description: "Returns issue count and, if available, story point data for a team's sprints in the specified timeframe.",
+        description: "Returns issue count and, if available, story point data for a team's sprints in the specified timeframe. For sprint names and IDs per period, team_metrics with unit=sprint, series=true and a single team_id also works.",
         inputSchema: {
             type: "object",
             properties: {
