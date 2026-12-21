@@ -137,11 +137,11 @@
     },
     {
       "name": "team_metrics",
-      "description": "Returns metrics data for the specified team during the specified timeframe. The `sprints` array in each period is only populated when unit=sprint (requires series=true and exactly one team_id); for week, month and quarter it is always empty, and sprint metrics in those units are computed independently of it."
+      "description": "Returns metrics data for the specified team during the specified timeframe. The `sprints` array in each period is empty unless unit=sprint with series=true and a single team_id."
     },
     {
       "name": "team_sprint_summary",
-      "description": "Returns issue count and, if available, story point data for a team's sprints in the specified timeframe."
+      "description": "Returns issue count and, if available, story point data for a team's sprints in the specified timeframe. team_metrics with unit=sprint, series=true and a single team_id also lists sprints per period."
     },
     {
       "name": "unlinked_pull_requests",

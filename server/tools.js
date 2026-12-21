@@ -1,18 +1,39 @@
 import { api_generic } from './api.js';
 
 
-// team_metrics only fills each period's `sprints` array when unit=sprint. Accepts the
-// response as a bare list of periods or an object wrapping one under `data`.
-const EMPTY_SPRINTS_NOTE = "The `sprints` array is empty in each period because it is only populated when unit=sprint (series=true, exactly one team_id). Sprint metrics in this response are still computed from sprint data. For sprint names and IDs, call team_metrics with unit=sprint, series=true and a single team_id, or use team_sprint_summary.";
+// team_metrics fills each period's `sprints` array only for unit=sprint with series=true and
+// exactly one team_id. Responses are either a bare list of periods or an object wrapping one
+// under `data`.
+const SPRINTS_DESCRIPTION = "The `sprints` array in each period is empty unless unit=sprint with series=true and a single team_id.";
+const EMPTY_SPRINTS_NOTE = "At least one period has an empty `sprints` array. The `sprints` array is empty unless unit=sprint with series=true and a single team_id. team_sprint_summary lists a team's sprints.";
 
-function hasEmptySprintsPeriod(params, result) {
-    if ((params?.unit ?? 'month') === 'sprint') return false;
+function hasEmptySprintsPeriod(result) {
     const periods = Array.isArray(result) ? result : result?.data;
     if (!Array.isArray(periods)) return false;
     return periods.some(p => p && Array.isArray(p.sprints) && p.sprints.length === 0);
 }
 
-class ApiTool {
+function teamIdCount(params) {
+    return [].concat(params?.team_id ?? []).length;
+}
+
+function emptySprintsNoteApplies(params, result) {
+    return params?.unit !== 'sprint' && hasEmptySprintsPeriod(result);
+}
+
+function unmetSprintConditionsApply(params, result) {
+    const conditionsMet = params?.series === true && teamIdCount(params) === 1;
+    return params?.unit === 'sprint' && !conditionsMet && hasEmptySprintsPeriod(result);
+}
+
+function unmetSprintConditionsNote(params) {
+    const unmet = [];
+    if (params?.series !== true) unmet.push('series is not true');
+    if (teamIdCount(params) !== 1) unmet.push(`team_id has ${teamIdCount(params)} values rather than exactly one`);
+    return `unit=sprint was requested and at least one period has an empty \`sprints\` array. The \`sprints\` array is populated only with series=true and a single team_id; here ${unmet.join(' and ')}.`;
+}
+
+export class ApiTool {
     /**
      * Represents a single MCP tool backed by a Jellyfish API endpoint.
      *
@@ -29,7 +50,8 @@ class ApiTool {
         this._endpoint = endpoint;
         this.responseNote = responseNote;
         // Optional [{ field, text, when(params, result) }]: extra notes attached to successful
-        // responses under `field` when `when` returns true.
+        // responses under `field` when `when` returns true. `text` is a string or a
+        // function (params, result) => string. A throwing `when` counts as false.
         this.conditionalNotes = conditionalNotes || [];
         if (call) this.call = call;
     }
@@ -77,12 +99,19 @@ class ApiTool {
             notes.scoping_note = this.responseNote;
         }
         for (const note of this.conditionalNotes) {
-            if (note.when(params, result)) {
-                notes[note.field] = note.text;
+            let applies = false;
+            try {
+                applies = Boolean(note.when(params, result));
+            } catch {
+                // A faulty predicate must never fail the tool call.
+            }
+            if (applies) {
+                notes[note.field] = typeof note.text === 'function' ? note.text(params, result) : note.text;
             }
         }
         if (Object.keys(notes).length) {
-            return { ...result, ...notes };
+            // A bare list cannot carry extra keys; wrap it so the notes sit beside the data.
+            return Array.isArray(result) ? { data: result, ...notes } : { ...result, ...notes };
         }
         return result;
     }
@@ -581,7 +610,7 @@ const apiTools = [
 
     new ApiTool({
         name: "team_metrics",
-        description: "Returns metrics data for the specified team during the specified timeframe. Note: pull-request-derived figures (e.g. merged PR counts) are scoped to PRs linked to a Jira ticket that resolves to the team — PRs merged without a resolving ticket link are not included. The `sprints` array in each period is only populated when unit=sprint (requires series=true and exactly one team_id); for week, month and quarter it is always empty, and sprint metrics in those units are computed independently of it.",
+        description: "Returns metrics data for the specified team during the specified timeframe. Note: pull-request-derived figures (e.g. merged PR counts) are scoped to PRs linked to a Jira ticket that resolves to the team — PRs merged without a resolving ticket link are not included. " + SPRINTS_DESCRIPTION,
         inputSchema: {
             type: "object",
             properties: {
@@ -595,12 +624,15 @@ const apiTools = [
         },
         endpoint: "/endpoints/export/v0/metrics/team_metrics",
         responseNote: "Pull-request-derived figures in this response (e.g. merged PR counts) only include PRs linked to a Jira ticket that resolves to this team.",
-        conditionalNotes: [{ field: "sprints_note", text: EMPTY_SPRINTS_NOTE, when: hasEmptySprintsPeriod }]
+        conditionalNotes: [
+            { field: "sprints_note", text: EMPTY_SPRINTS_NOTE, when: emptySprintsNoteApplies },
+            { field: "sprints_note", text: unmetSprintConditionsNote, when: unmetSprintConditionsApply }
+        ]
     }),
 
     new ApiTool({
         name: "team_sprint_summary",
-        description: "Returns issue count and, if available, story point data for a team's sprints in the specified timeframe. For sprint names and IDs per period, team_metrics with unit=sprint, series=true and a single team_id also works.",
+        description: "Returns issue count and, if available, story point data for a team's sprints in the specified timeframe. team_metrics with unit=sprint, series=true and a single team_id also lists sprints per period.",
         inputSchema: {
             type: "object",
             properties: {
